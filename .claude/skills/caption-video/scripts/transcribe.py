@@ -7,7 +7,7 @@ from common import MODELS, Aligner, audio
 p = argparse.ArgumentParser()
 p.add_argument('video'); p.add_argument('-o', default='captions.txt')
 p.add_argument('--lang', default='ro', help='codul limbii vorbite: ro, en, ...')
-p.add_argument('--max', type=int, default=24, help='caractere maxime intr-o caseta')
+p.add_argument('--max', type=int, default=21, help='caractere maxime intr-o caseta')
 a = p.parse_args()
 import sherpa_onnx as so
 

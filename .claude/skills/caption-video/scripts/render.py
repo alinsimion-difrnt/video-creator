@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """video + captions.txt -> video cu caption: caseta de sticla blurata, cuvintele se aprind cand sunt spuse."""
-import argparse, json, os, subprocess as sp
+import argparse, json, os, subprocess as sp, unicodedata
 from fractions import Fraction
 from functools import lru_cache
 import cv2, numpy as np
@@ -10,8 +10,8 @@ from common import Aligner, audio, read_captions
 p = argparse.ArgumentParser()
 p.add_argument('video'); p.add_argument('captions'); p.add_argument('out', help='.mp4, sau .jpg cu --preview')
 p.add_argument('--preview', help='secunde separate prin virgula, sau "auto": plansa cu cadre in loc de video')
-p.add_argument('--y', type=float, help='centrul casetei, 0 = sus, 1 = jos (implicit 0.75 pe vertical)')
-p.add_argument('--size', type=float, default=1, help='marimea textului, 1 = ca in stilul original')
+p.add_argument('--y', type=float, help='centrul casetei, 0 = sus, 1 = jos (implicit 0.7495 pe vertical)')
+p.add_argument('--size', type=float, default=1, help='marimea textului, 1 = ca in referinta')
 p.add_argument('--keep-size', action='store_true', help='pastreaza rezolutia peste 1080p (mult mai lent)')
 a = p.parse_args()
 
@@ -33,13 +33,18 @@ if g and abs(float(r - g)) > .02 * float(r) and r > 60:   # rata variabila cu va
 if fps > 60: fps = Fraction(60)
 DUR = float(v.get('duration') or i['format']['duration'])
 
-# ---- stilul: masurile sunt pentru 1080 px latime si se scaleaza
+# ---- stilul: masurat cadru cu cadru pe clipul de referinta (1080x1920, 30 fps); pixelii se scaleaza cu S
 S = min(W, H) / 1080 * a.size
-CY = H * (a.y if a.y is not None else .7484 if H > W * 1.2 else .86 if W > H * 1.2 else .82)
+CY = H * (a.y if a.y is not None else .7495 if H > W * 1.2 else .86 if W > H * 1.2 else .82)
 FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets', 'Poppins-Bold.ttf')
-FS, PADX, PH, RAD = 54 * S, 42 * S, 126 * S, 48 * S
-TINT, MIX = np.array([142, 134, 118], np.float32), .42   # gri-albastrui (BGR), cat de tare coloreaza sticla
-DIM, FADE = .36, .12                                      # opacitatea cuvintelor nespuse, durata aprinderii (s)
+FS, LS = 52.25 * S, .0159                       # marimea literei; spatierea dintre litere, in em
+PADX, PH, BASE = 42 * S, 126 * S, 79.6 * S      # marginea laterala, inaltimea casetei, linia de baza fata de sus
+RAD, SQ = 56 * S, 2.3                           # colt "squircle": raza si exponentul superelipsei (2 = cerc)
+BLUR = 19 * S                                   # sigma; se blureaza copia decupata, deci marginile raman mai clare
+TINT, MIX = np.array([126, 114, 86], np.float32), .395   # tenta sticlei (BGR) si cat de tare coloreaza
+WHITE, DIM, FADE = 252, .30, .10                # albul textului, opacitatea cuvintelor nespuse, aprinderea liniara (s)
+SYNC, HOLD = .016, .30                          # intarzierea fata de aliniere; cat ramane caseta dupa ultimul cuvant (s)
+SNAP, SNAPGAP = .095, .17                       # cuvant mai scurt de atat / urmatorul vine mai repede: se aprinde brusc
 
 
 @lru_cache(None)
@@ -47,58 +52,75 @@ def font(s): return ImageFont.truetype(FONT, s)
 
 
 # ---- cand se spune fiecare cuvant
+def width(t, s): return font(s).getlength(t) + LS * s * len(t)
+
+
 wav, al, C = audio(a.video) if au else np.zeros(int(DUR * 16000), np.float32), Aligner(), []
 if al.s is None: print('Fara modelul de aliniere: momentele cuvintelor sunt estimate din lungimea lor.')
 for s, e, boxes in read_captions(a.captions):
-    e = min(e, DUR); flat = [w for b in boxes for w in b]
+    e = min(e, DUR); boxes = [[(unicodedata.normalize('NFC', w), q) for w, q in b] for b in boxes]; flat = [w for b in boxes for w in b]
     if s >= e: raise SystemExit(f'Intervalul care incepe la {s} este dupa sfarsitul videoului ({DUR:.2f} s)')
     t, _ = al.words(wav, s, e, [q for _, q in flat]); n = 0
     for b in boxes:
         tt = t[n:n + len(b)]; n += len(b)
-        size = FS; txt = ' '.join(w for w, _ in b); full = font(size).getlength(txt)
+        size = FS; txt = ' '.join(w for w, _ in b); full = width(txt, size)
         if full + 2 * PADX > W * .94:
             size = FS * (W * .94 - 2 * PADX) / full
             print(f'Caseta prea lata, text micsorat; mai bine o imparti in doua linii: "{txt}"')
-        C.append({'w': [w for w, _ in b], 's': [x[0] for x in tt], 'e': tt[-1][1], 'size': size})
+        C.append({'w': [w for w, _ in b], 's': [x[0] + SYNC for x in tt], 'd': [x[1] - x[0] for x in tt], 'e': tt[-1][1] + SYNC, 'size': size})
 C.sort(key=lambda c: c['s'][0])
+al_s = [x for c in C for x in c['s']] + [1e9]; n = 0
 for k, c in enumerate(C):
-    nx = C[k + 1]['s'][0] - .04 if k + 1 < len(C) else DUR + 1
-    c['a'] = c['s'][0] - .04
-    c['b'] = nx if nx - c['e'] < .6 else c['e'] + .35     # ramane pana la urmatoarea; dispare la pauze
+    c['snap'] = [d < SNAP or al_s[n + j + 1] - al_s[n + j] < SNAPGAP for j, d in enumerate(c['d'])]; n += len(c['w'])
+    c['a'] = c['s'][0]                                    # apare odata cu primul cuvant
+    c['b'] = min(C[k + 1]['s'][0] if k + 1 < len(C) else 1e9, c['e'] + HOLD)   # la pauze dispare brusc
 
 
 # ---- desen
-@lru_cache(None)
-def word(t, s):
-    F = font(s); x, d = F.getmetrics()
-    im = Image.new('L', (int(F.getlength(t)) + 12, x + d)); ImageDraw.Draw(im).text((4, 0), t, font=F, fill=255)
-    return np.asarray(im, np.float32) / 255
+@lru_cache(64)
+def text(ws, size, w, h, x0, y0):
+    """Cate o masca pentru fiecare cuvant, litera cu litera (spatiere, pozitii la sfert de pixel)."""
+    F, ls, out, pre = font(size * 4), LS * size, [], ''
+    for t in ws:
+        im = Image.new('L', (w * 4, h * 4)); d = ImageDraw.Draw(im); n = len(pre)
+        for u in (t if max(t) < '\u0590' else [t]):       # scrierile legate (hindi etc.) nu se despart in litere
+            x = F.getlength(pre + u) - F.getlength(u) + ls * 4 * n; n += len(u); pre += u
+            d.text((x0 * 4 + x, y0 * 4), u, font=F, fill=255, anchor='ls')
+        pre += ' '
+        m = np.asarray(im.resize((w, h), Image.BOX), np.float32) / 255; X = np.flatnonzero(m.any(0))
+        out.append((X[0], X[-1] + 1, m[:, X[0]:X[-1] + 1, None]) if len(X) else (0, 0, m[:, :0, None]))
+    return out
 
 
-@lru_cache(None)
-def mask(w, h, r):
-    im = Image.new('L', (w * 4, h * 4)); ImageDraw.Draw(im).rounded_rectangle((0, 0, w * 4 - 1, h * 4 - 1), r * 4, fill=255)
-    return np.asarray(im.resize((w, h), Image.LANCZOS), np.float32)[..., None] / 255
+@lru_cache(64)
+def glass(w, h, x0, y0, bw, bh):
+    """Masca squircle a casetei intr-un decupaj w x h si aceeasi masca blurata (pe sfert de rezolutie)."""
+    r = min(RAD, bh / 2, bw / 2); x, y = np.arange(w) + .5 - x0, np.arange(h) + .5 - y0
+    qx, qy = np.maximum(np.abs(x - bw / 2) - bw / 2 + r, 0)[None], np.maximum(np.abs(y - bh / 2) - bh / 2 + r, 0)[:, None]
+    m = np.clip(.5 + r - (qx ** SQ + qy ** SQ) ** (1 / SQ), 0, 1).astype(np.float32)[..., None]
+    return m, soft(m)[..., None]
+
+
+def soft(z):
+    h, w = z.shape[:2]; q = cv2.resize(z, (max(1, w // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA)
+    return cv2.resize(cv2.GaussianBlur(q, (0, 0), BLUR / 4, borderType=cv2.BORDER_CONSTANT), (w, h), interpolation=cv2.INTER_CUBIC)
 
 
 def draw(f, t):
     c = next((c for c in C if c['a'] <= t < c['b']), None)
     if c is None: return f
-    F = font(c['size']); xs, pre = [], ''
-    for w in c['w']: xs.append(F.getlength(pre)); pre += w + ' '
-    tw = F.getlength(pre[:-1]); bb = F.getbbox('Hx'); mid = (bb[1] + bb[3]) / 2
-    w, h = int(round(tw + 2 * PADX)), int(round(PH)); x = int(round((W - w) / 2)); y = int(round(min(max(CY - h / 2, 0), H - h)))
-    P = int(60 * S); y0, y1, x0, x1 = max(0, y - P), min(H, y + h + P), max(0, x - P), min(W, x + w + P)
-    q = f[y0:y1, x0:x1]; z = cv2.GaussianBlur(cv2.resize(q, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA), (0, 0), 7 * S)
-    z = cv2.resize(z, (q.shape[1], q.shape[0]))[y - y0:y - y0 + h, x - x0:x - x0 + w].astype(np.float32)
-    m = mask(w, h, int(min(RAD, h / 2))); d = f[y:y + h, x:x + w]
-    d[:] = (d * (1 - m) + (z * (1 - MIX) + TINT * MIX) * m + .5).astype(np.uint8)
-    for wd, s, dx in zip(c['w'], c['s'], xs):
-        u = min(1, max(0, (t - s + .04) / FADE)); o = DIM + (1 - DIM) * u * u * (3 - 2 * u)
-        im = word(wd, c['size']); X, Y = int(round((W - tw) / 2 + dx - 4)), int(round(y + h / 2 - mid))
-        X0, Y0 = max(X, 0), max(Y, 0); d = f[Y0:Y + im.shape[0], X0:X + im.shape[1]]
-        k = (im[Y0 - Y:Y0 - Y + d.shape[0], X0 - X:X0 - X + d.shape[1]] * o)[..., None]
-        d[:] = (d * (1 - k) + 255 * k + .5).astype(np.uint8)
+    U = [1. if z and t >= s else min(1, max(0, (t - s) / FADE)) for s, z in zip(c['s'], c['snap'])]
+    bw = width(' '.join(c['w']), c['size']) + 2 * PADX; bx, by = (W - bw) / 2, float(round(min(max(CY - PH / 2, 0), H - PH)))
+    P = int(3 * BLUR) + 2; y0, y1 = max(0, int(by) - P), min(H, int(by + PH) + P); x0, x1 = max(0, int(bx) - P), min(W, int(bx + bw) + P)
+    d = f[y0:y1, x0:x1]; z = d.astype(np.float32); h, w = d.shape[:2]
+    m, ma = glass(w, h, bx - x0, by - y0, bw, PH)
+    g = (soft(z * m) + (1 - ma) * z) * (1 - MIX) + TINT * MIX
+    z += (g - z) * m * (U[0] if len(U) == 1 else 1)       # caseta de un singur cuvant apare odata cu el
+    y = by - y0 + BASE + (c['size'] / FS - 1) * (BASE - PH / 2)   # textul micsorat ramane centrat pe verticala
+    for k, (u, (l, r, im)) in enumerate(zip(U, text(tuple(c['w']), c['size'], w, h, bx - x0 + PADX, y))):
+        o = u if k == 0 else DIM + (1 - DIM) * u           # primul cuvant porneste de la 0, restul de la DIM
+        z[:, l:r] += (WHITE - z[:, l:r]) * im * o
+    d[:] = np.clip(z + .5, 0, 255).astype(np.uint8)
     return f
 
 

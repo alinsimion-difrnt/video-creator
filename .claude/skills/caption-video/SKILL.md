@@ -5,11 +5,12 @@ description: Pune caption (subtitrări) pe un video, stil Reels/TikTok, cu o cas
 
 # Caption pentru video
 
-Transformă vorbirea dintr-un video în caption ars pe imagine. Stilul e fix și e deja în `scripts/render.py`:
+Transformă vorbirea dintr-un video în caption ars pe imagine. Stilul e fix, măsurat cadru cu cadru pe un clip de referință, și e deja în `scripts/render.py`:
 
-- casetă cu colțuri rotunjite, fundalul din spate blurat și colorat ușor gri-albastru
-- Poppins Bold alb, un singur rând, 2-5 cuvinte odată, centrat, la circa 3/4 din înălțime pe clipurile verticale
-- cuvintele nespuse încă sunt șterse (36%) și se aprind în 0,12 s când sunt rostite
+- casetă cu colțuri „squircle”, de sticlă: fundalul e blurat puternic la mijloc și rămâne mai clar spre margini, cu o tentă gri-albastră
+- Poppins Bold alb, un singur rând, 1-5 cuvinte odată, centrat, la circa 3/4 din înălțime pe clipurile verticale
+- cuvintele nespuse încă sunt șterse (30%) și se aprind liniar, în 0,1 s, când sunt rostite; cele foarte scurte („de”, „un”, „să”) se aprind brusc
+- caseta apare odată cu primul cuvânt și ține până la următoarea; la o pauză dispare brusc, la 0,3 s după ultimul cuvânt. O casetă de un singur cuvânt apare treptat, odată cu el
 
 Skill-ul pune doar caption. Nu tăia, nu muta și nu adăuga altceva pe video dacă nu ți se cere.
 
@@ -42,7 +43,7 @@ sirop de turtă dulce.
 
 - `[start-sfârșit]` este intervalul din video, în secunde, în care se aude textul de sub el. O linie = o casetă pe ecran.
 - `scris{rostit}` se folosește când pe ecran scrie altceva decât se aude (cifre, prescurtări, o formă corectată). Fără el, cuvântul se poate aprinde la momentul greșit.
-- Rupe liniile după sens, la maximum ~24 de caractere: `de un profesionist.`, nu `de un` / `profesionist.`
+- Rupe liniile după sens, la maximum ~21 de caractere: `de un profesionist.`, nu `de un` / `profesionist.`
 - Pune diacriticele și punctuația. Păstrează vorbele omului, inclusiv glumele și bâlbele; nu rescrie.
 - Șterge textul inventat peste muzică sau zgomot. Tipic: „Să vă mulțumesc pentru vizionare”, „Nu uitați să vă abonați la canal”, aceeași frază repetată.
 - Fragmentele cu `# DE VERIFICAT` se potrivesc slab cu sunetul. Taie bucata cu ffmpeg și transcrie-o separat, sau uită-te la cadre ca să înțelegi contextul. Ce rămâne nesigur îi spui omului, cu secunda la care apare.
@@ -74,7 +75,7 @@ Un minut de video la 1080p durează câteva minute. Clipurile mai lungi rulează
 | `--size 1.15` | text și casetă mai mari sau mai mici |
 | `--keep-size` | păstrează 4K; implicit iese la 1080p, suficient pentru social media și mult mai rapid |
 
-Culoarea casetei, opacitatea și viteza aprinderii sunt constantele `TINT`, `MIX`, `DIM` și `FADE` din `scripts/render.py`. Schimbă-le doar dacă se cere alt stil.
+Culoarea casetei, opacitatea și viteza aprinderii sunt constantele `TINT`, `MIX`, `DIM` și `FADE` (iar blurul și colțurile, `BLUR`, `RAD`, `SQ`) din `scripts/render.py`. Sunt valori măsurate pe referință: schimbă-le doar dacă se cere alt stil.
 
 Clipurile HDR (iPhone) sunt convertite automat la culori normale. Clipurile rotite, cu rată variabilă sau fără sunet funcționează.
 
